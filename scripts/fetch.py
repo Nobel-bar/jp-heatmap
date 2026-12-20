@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import ssl
 import sys
 import time
 import urllib.request
 from pathlib import Path
 
+import certifi
 import numpy as np
 import pandas as pd
 import yfinance as yf
@@ -38,7 +40,9 @@ def load_master() -> pd.DataFrame:
              or time.time() - path.stat().st_mtime > 7 * 86400)
     if stale:
         req = urllib.request.Request(JPX_URL, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=60) as r:
+        # macOSのpython.org版Pythonはルート証明書を持たないことがあるため明示指定
+        ctx = ssl.create_default_context(cafile=certifi.where())
+        with urllib.request.urlopen(req, timeout=60, context=ctx) as r:
             path.write_bytes(r.read())
 
     m = pd.read_excel(path, dtype={"コード": str})
