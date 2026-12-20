@@ -1,0 +1,43 @@
+name: update heatmap data
+
+on:
+  schedule:
+    # 平日 18:00 JST（= 09:00 UTC）。GitHubの混雑で数分〜十数分遅れることがあります
+    - cron: "0 9 * * 1-5"
+  workflow_dispatch:        # Actionsタブから手動実行もできる
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: 株価を取得して docs/data.json を更新
+        run: python scripts/fetch.py
+
+      - name: 変更をコミット
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/data.json
+          if git diff --staged --quiet; then
+            echo "変更なし"
+          else
+            git commit -m "data: $(date -u +%Y-%m-%d)"
+            git push
+          fi

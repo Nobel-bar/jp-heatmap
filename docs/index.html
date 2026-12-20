@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>東証ヒートマップ</title>
+<script src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js"></script>
+<style>
+  :root{
+    --bg:#0e1116; --panel:#171b22; --line:#262c36;
+    --fg:#e8eaed; --muted:#9aa0a6; --accent:#3b82f6;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font-family:"Hiragino Sans","Yu Gothic","Meiryo",system-ui,sans-serif}
+  header{padding:14px 18px;border-bottom:1px solid var(--line);
+         display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+  h1{font-size:17px;margin:0;font-weight:600;letter-spacing:.02em}
+  .meta{font-size:12px;color:var(--muted)}
+  .bar{display:flex;gap:18px;flex-wrap:wrap;align-items:flex-end;
+       padding:12px 18px;background:var(--panel);border-bottom:1px solid var(--line)}
+  .grp{display:flex;flex-direction:column;gap:5px}
+  .grp>label{font-size:11px;color:var(--muted);letter-spacing:.04em}
+  .seg{display:flex;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+  .seg button{background:transparent;color:var(--muted);border:0;padding:6px 13px;
+              font-size:13px;cursor:pointer;font-family:inherit;white-space:nowrap}
+  .seg button[aria-pressed="true"]{background:var(--accent);color:#fff}
+  select,input[type=range]{background:#0e1116;color:var(--fg);border:1px solid var(--line);
+         border-radius:7px;padding:6px 8px;font-size:13px;font-family:inherit}
+  select[multiple]{min-width:168px;height:58px;padding:4px}
+  .val{font-variant-numeric:tabular-nums;color:var(--fg);font-size:13px;min-width:46px;
+       display:inline-block}
+  .slide{display:flex;align-items:center;gap:8px}
+  input[type=range]{width:124px;padding:0}
+  #chart{width:100%;height:calc(100vh - 170px);min-height:460px}
+  #status{padding:36px 18px;color:var(--muted);font-size:14px}
+  button.link{background:none;border:0;color:var(--accent);font-size:11px;
+              cursor:pointer;padding:0;font-family:inherit;text-align:left}
+  @media (max-width:640px){
+    .bar{gap:12px;padding:10px 12px}
+    #chart{height:calc(100vh - 230px)}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>東証ヒートマップ</h1>
+  <span class="meta" id="meta">読み込み中…</span>
+</header>
+
+<div class="bar" id="bar" hidden>
+  <div class="grp">
+    <label>期間</label>
+    <div class="seg" id="period"></div>
+  </div>
+
+  <div class="grp">
+    <label>表示</label>
+    <div class="seg" id="mode">
+      <button data-v="sector" aria-pressed="true">業種集計</button>
+      <button data-v="drill" aria-pressed="false">業種×主力</button>
+      <button data-v="rank" aria-pressed="false">ランキング</button>
+    </div>
+  </div>
+
+  <div class="grp">
+    <label>市場</label>
+    <div class="seg" id="market"></div>
+  </div>
+
+  <div class="grp">
+    <label>業種で絞る（複数選択可）</label>
+    <select id="sectors" multiple></select>
+    <button class="link" id="clearSec">選択を解除（全業種）</button>
+  </div>
+
+  <div class="grp">
+    <label>ランキング基準</label>
+    <select id="rankBy">
+      <option value="t">売買代金 上位</option>
+      <option value="up">値上がり率 上位</option>
+      <option value="down">値下がり率 上位</option>
+    </select>
+  </div>
+
+  <div class="grp">
+    <label>表示社数</label>
+    <div class="slide">
+      <input type="range" id="topn" min="10" max="120" step="5" value="40">
+      <span class="val" id="topnV">40</span>
+    </div>
+  </div>
+
+  <div class="grp">
+    <label>色レンジ ±%</label>
+    <div class="slide">
+      <input type="range" id="clip" min="1" max="20" step="0.5" value="8">
+      <span class="val" id="clipV">8.0</span>
+    </div>
+  </div>
+
+  <div class="grp">
+    <label>最低売買代金 百万円/日</label>
+    <div class="slide">
+      <input type="range" id="minT" min="0" max="2000" step="50" value="50">
+      <span class="val" id="minTV">50</span>
+    </div>
+  </div>
+</div>
+
+<div id="status">データを読み込んでいます…</div>
+<div id="chart"></div>
+
+<script>
+const SCALE = [[0,'#7f1d1d'],[0.18,'#c0392b'],[0.38,'#e07a7a'],
+               [0.5,'#9aa0a6'],
+               [0.62,'#5fbf8c'],[0.82,'#2e9e5b'],[1,'#0f6b3c']];
+
+const S = { data:null, period:'1w', mode:'sector', markets:new Set(),
+            sectors:new Set(), rankBy:'t', topn:40, clip:8, minT:50 };
+
+const $ = id => document.getElementById(id);
+const pct = v => (v >= 0 ? '+' : '') + v.toFixed(2) + '%';
+const yen = v => v >= 1000 ? (v/1000).toFixed(1) + '十億' : v.toFixed(0) + '百万';
+
+/* ---------- 読み込み ---------- */
+fetch('data.json?t=' + Date.now())
+  .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+  .then(init)
+  .catch(e => { $('status').textContent =
+      'data.json を読み込めませんでした（' + e.message + '）。' +
+      'GitHub Actions の初回実行が終わっているか確認してください。'; });
+
+function init(d){
+  S.data = d;
+  $('meta').textContent =
+    `基準日 ${d.asof} ／ ${d.stocks.length.toLocaleString()} 銘柄 ／ ` +
+    `更新 ${new Date(d.generated_at).toLocaleString('ja-JP')}`;
+
+  // 期間ボタン
+  $('period').innerHTML = Object.entries(d.periods).map(([k,v]) =>
+    `<button data-v="${k}" aria-pressed="${k===S.period}">${v}</button>`).join('');
+  // 市場ボタン（トグル・初期は全ON）
+  d.markets.forEach(m => S.markets.add(m));
+  $('market').innerHTML = d.markets.map(m =>
+    `<button data-v="${m}" aria-pressed="true">${m}</button>`).join('');
+  // 業種
+  $('sectors').innerHTML = d.sectors.map(s => `<option value="${s}">${s}</option>`).join('');
+
+  seg('period', v => S.period = v);
+  seg('mode',   v => S.mode   = v);
+  segMulti('market', S.markets);
+
+  $('sectors').onchange = () => {
+    S.sectors = new Set([...$('sectors').selectedOptions].map(o => o.value));
+    draw();
+  };
+  $('clearSec').onclick = () => {
+    [...$('sectors').options].forEach(o => o.selected = false);
+    S.sectors.clear(); draw();
+  };
+  $('rankBy').onchange = e => { S.rankBy = e.target.value; draw(); };
+  slider('topn', 'topnV', v => S.topn = v, v => v);
+  slider('clip', 'clipV', v => S.clip = v, v => v.toFixed(1));
+  slider('minT', 'minTV', v => S.minT = v, v => v);
+
+  $('status').hidden = true;
+  $('bar').hidden = false;
+  draw();
+}
+
+function seg(id, set){
+  $(id).onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    [...$(id).children].forEach(x => x.setAttribute('aria-pressed', x === b));
+    set(b.dataset.v); draw();
+  };
+}
+function segMulti(id, store){
+  $(id).onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const on = b.getAttribute('aria-pressed') === 'true';
+    if (on && store.size === 1) return;            // 最後の1つは消させない
+    on ? store.delete(b.dataset.v) : store.add(b.dataset.v);
+    b.setAttribute('aria-pressed', String(!on));
+    draw();
+  };
+}
+function slider(id, out, set, fmt){
+  $(id).oninput = e => {
+    const v = parseFloat(e.target.value);
+    set(v); $(out).textContent = fmt(v); draw();
+  };
+}
+
+/* ---------- 描画 ---------- */
+function filtered(){
+  return S.data.stocks.filter(s =>
+    S.markets.has(s.m) &&
+    (S.sectors.size === 0 || S.sectors.has(s.s)) &&
+    s.t >= S.minT &&
+    s.r[S.period] != null);
+}
+
+function draw(){
+  const rows = filtered();
+  if (!rows.length){ Plotly.purge('chart');
+    $('status').hidden = false;
+    $('status').textContent = '条件に合う銘柄がありません。フィルタを緩めてください。';
+    return; }
+  $('status').hidden = true;
+
+  const ids=[], labels=[], parents=[], values=[], colors=[], text=[], hover=[];
+  const ROOT = '東証';
+
+  // 業種ごとに集計（売買代金加重）
+  const bySec = new Map();
+  rows.forEach(s => {
+    if (!bySec.has(s.s)) bySec.set(s.s, {t:0, w:0, n:0});
+    const a = bySec.get(s.s);
+    a.t += s.t; a.w += s.r[S.period] * s.t; a.n++;
+  });
+
+  const pushSector = (name, a) => {
+    const r = a.w / a.t;
+    ids.push(name); labels.push(name); parents.push(ROOT);
+    values.push(a.t); colors.push(r); text.push(pct(r));
+    hover.push(`<b>${name}</b><br>${S.data.periods[S.period]}騰落率 ${pct(r)}`
+             + `<br>売買代金 ${yen(a.t)}円/日<br>${a.n} 銘柄`);
+  };
+  const pushStock = (s, parent) => {
+    const r = s.r[S.period];
+    ids.push(s.c + '|' + parent); labels.push(s.n); parents.push(parent);
+    values.push(s.t); colors.push(r); text.push(pct(r));
+    hover.push(`<b>${s.n}</b> (${s.c})<br>${S.data.periods[S.period]}騰落率 ${pct(r)}`
+             + `<br>株価 ${s.p.toLocaleString()}円<br>売買代金 ${yen(s.t)}円/日<br>${s.s}`);
+  };
+
+  let title;
+  if (S.mode === 'sector'){
+    [...bySec].sort((a,b) => b[1].t - a[1].t).forEach(([n,a]) => pushSector(n,a));
+    title = `業種別（売買代金加重）`;
+
+  } else if (S.mode === 'drill'){
+    const per = Math.max(3, Math.round(S.topn / Math.max(bySec.size,1)));
+    const grouped = new Map();
+    rows.forEach(s => { if(!grouped.has(s.s)) grouped.set(s.s,[]); grouped.get(s.s).push(s); });
+    [...bySec].sort((a,b) => b[1].t - a[1].t).forEach(([n]) => {
+      const top = grouped.get(n).sort((a,b) => b.t - a.t).slice(0, per);
+      const agg = top.reduce((o,s) => (o.t += s.t, o.w += s.r[S.period]*s.t, o.n++, o),
+                             {t:0,w:0,n:0});
+      pushSector(n, agg);
+      top.forEach(s => pushStock(s, n));
+    });
+    title = `業種 × 各業種の売買代金上位${per}社`;
+
+  } else {
+    const sorted = [...rows].sort(
+      S.rankBy === 't'  ? (a,b) => b.t - a.t :
+      S.rankBy === 'up' ? (a,b) => b.r[S.period] - a.r[S.period]
+                        : (a,b) => a.r[S.period] - b.r[S.period]);
+    const top = sorted.slice(0, S.topn);
+    const secs = new Map();
+    top.forEach(s => {
+      if (!secs.has(s.s)) secs.set(s.s, {t:0,w:0,n:0});
+      const a = secs.get(s.s); a.t += s.t; a.w += s.r[S.period]*s.t; a.n++;
+    });
+    [...secs].sort((a,b) => b[1].t - a[1].t).forEach(([n,a]) => pushSector(n,a));
+    top.forEach(s => pushStock(s, s.s));
+    title = {t:'売買代金', up:'値上がり率', down:'値下がり率'}[S.rankBy]
+          + `上位${top.length}社`;
+  }
+
+  // branchvalues:'total' なので、ルートは直下の合計でなければならない
+  const rootTotal = values.reduce((a, v, i) => parents[i] === ROOT ? a + v : a, 0);
+  ids.unshift(ROOT); labels.unshift(ROOT); parents.unshift('');
+  values.unshift(rootTotal); colors.unshift(0); text.unshift('');
+  hover.unshift(`東証<br>売買代金 ${yen(rootTotal)}円/日`);
+
+  Plotly.react('chart', [{
+    type:'treemap', branchvalues:'total',
+    ids, labels, parents, values, text, customdata:hover,
+    marker:{ colors, colorscale:SCALE, cmin:-S.clip, cmax:S.clip,
+             line:{width:1.2, color:'#15181c'}, pad:{t:18,l:2,r:2,b:2},
+             showscale:true,
+             colorbar:{title:{text:S.data.periods[S.period]+'<br>騰落率'},
+                       ticksuffix:'%', len:0.5, thickness:13,
+                       tickfont:{color:'#9aa0a6'}, outlinewidth:0} },
+    texttemplate:'%{label}<br>%{text}',
+    textposition:'middle center',
+    textfont:{size:13, family:'Hiragino Sans, Yu Gothic, Meiryo, sans-serif'},
+    hovertemplate:'%{customdata}<extra></extra>',
+    tiling:{packing:'squarify'},
+    root:{color:'#0e1116'}
+  }], {
+    title:{ text:`${S.data.periods[S.period]}騰落率｜${title}`,
+            x:0.008, y:0.975, font:{size:16, color:'#e8eaed'} },
+    margin:{t:40,l:6,r:6,b:6},
+    paper_bgcolor:'#0e1116', plot_bgcolor:'#0e1116', font:{color:'#e8eaed'}
+  }, {responsive:true, displayModeBar:false});
+}
+</script>
+</body>
+</html>
